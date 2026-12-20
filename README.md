@@ -56,13 +56,23 @@ All pass on both versions. Each is in the program as a passing control:
 
 `g.Sum(x => cond ? 1 : 0)` is **not** a workaround: it fails the same way.
 
-## Likely cause and a possible upstream fix
+## Likely cause
 
-EF Core 11 lifts GroupBy aggregates over reference navigations into a join before the `GROUP BY` ([dotnet/efcore#38668](https://github.com/dotnet/efcore/pull/38668), shipped in 11.0.0). The aggregate over `Comments` is not lifted (it reads a collection navigation), so it is part of "the rest of the projection".
+EF Core 11 lifts GroupBy aggregates over reference navigations into a join before the `GROUP BY` ([dotnet/efcore#38668](https://github.com/dotnet/efcore/pull/38668), shipped in 11.0.0). Once one aggregate reads a reference navigation, `NavigationExpandingExpressionVisitor.TryLiftAggregatesOverNavigations` rebuilds **every** aggregate in the projection over the parent source. As its comment says, it expands every aggregate body on the parent first, in order, and only then generates the lambdas over the parent's final parameter.
 
-[dotnet/efcore#39693](https://github.com/dotnet/efcore/pull/39693) (main) and its backport [#40016](https://github.com/dotnet/efcore/pull/40016) (release/11.0, merged 2026-12-17, issue [#39690](https://github.com/dotnet/efcore/issues/39690)) describe this: when an aggregate is lifted, the rest of the result selector is never visited by navigation expansion, so a navigation there "fails to translate". That fix may already cover this shape. The order dependence (workaround A) is not explained by that description.
+That ordering seems to be the problem (this comes from reading the source, not from debugging it):
 
-It can't be tested yet. On 2026-12-19, release/11.0 is versioned 11.0.2, but servicing builds aren't published to nuget.org or to any public dnceng feed. 11.0.1 (published 2026-12-08) is the newest EF Core 11 build available, and it is the one this repro uses. The fix is also on main, but main builds are EF Core 12 and target `net12.0`, so they don't count as an EF Core 11 test. Re-run with `dotnet run -f net11.0` once 11.0.2 is on nuget.org, after bumping the two `net11.0` package versions in `Repro.csproj`.
+1. Expanding `t.Comments.Any()` turns the collection navigation into a correlated subquery. Its correlation predicate refers to the parent's **current** element parameter.
+2. Expanding `t.Order!.Status` adds the `Order` join. That widens the parent's element shape and replaces its current parameter.
+3. The first aggregate's lambda is generated over the new parameter, but the subquery inside it still refers to the old one. Translation reaches that unbound parameter: "The LINQ expression 'e' could not be translated".
+
+With the reference-navigation aggregate first, the join is already in place when the subquery is built, so the query translates (workaround A). `g.Where(p).Count()` uses the group outside an aggregate the lift recognises, so the lift is skipped for the whole projection and EF Core 10's translation is used (workaround B). An explicit `LeftJoin` leaves no reference navigation to lift (workaround C).
+
+## Not the same as #39690
+
+[dotnet/efcore#39693](https://github.com/dotnet/efcore/pull/39693) (main) and its backport [#40016](https://github.com/dotnet/efcore/pull/40016) (release/11.0, merged 2026-12-17, for [#39690](https://github.com/dotnet/efcore/issues/39690)) fix navigation expansion for the part of a lifted projection that **isn't** an aggregate. Here every member of the projection is an aggregate. The aggregate-expansion loop described above is unchanged on release/11.0 (versioned 11.0.2) and keeps the same design on main as of 2026-12-19, so that fix is not expected to cover this.
+
+11.0.1 (published 2026-12-08) is the newest EF Core 11 build available: servicing builds aren't published to nuget.org or to any public dnceng feed. To try a later 11.0.x, change the two `net11.0` package versions in `Repro.csproj` and run `dotnet run -f net11.0`.
 
 ## Versions
 
