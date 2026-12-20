@@ -1,5 +1,7 @@
 # EF Core 11: GroupBy projection with a collection-navigation aggregate before a reference-navigation aggregate fails to translate
 
+Reported as [dotnet/efcore#40074](https://github.com/dotnet/efcore/issues/40074).
+
 A standalone console app reproducing a query translation regression in EF Core 11.0.1. The same queries translate and return correct results on EF Core 10.0.16.
 
 ## What fails
